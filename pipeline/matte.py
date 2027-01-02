@@ -54,6 +54,9 @@ def region_matte(img, edge_frac: float = 0.03, band: int = 4,
     b = max(6, int(round(min(h, w) * edge_frac)))
     ring = np.concatenate([m[:b].ravel(), m[-b:].ravel(), m[:, :b].ravel(), m[:, -b:].ravel()])
     ground = float(np.median(ring))
+    ring_px = np.concatenate([rgb[:b].reshape(-1, 3), rgb[-b:].reshape(-1, 3),
+                              rgb[:, :b].reshape(-1, 3), rgb[:, -b:].reshape(-1, 3)])
+    ground_rgb = np.median(ring_px, axis=0)
     if ground < 1e-3:
         # No magenta ground detected - leave fully opaque (region_cut warns).
         rgba = np.dstack([rgb, np.ones((h, w, 1), np.float32)])
@@ -102,10 +105,29 @@ def region_matte(img, edge_frac: float = 0.03, band: int = 4,
     alpha = np.where(fg_sure, 1.0, alpha)
 
     color = rgb.copy()
+    if np.any(unknown):
+        # Some models blend magenta ground into the dark rim. Cap alpha and
+        # unmix hue-gated pixels using their ground fraction, avoiding purple
+        # outlines over light pages. Apply a deeper rim than the trimap band
+        # so blended pixels classified just inside the silhouette are covered.
+        hue = (R - G > 0.05) & (B - G > 0.05) & (np.abs(R - B) < 0.40)
+        frac = np.clip(m / max(ground, 1e-6), 0.0, 1.0)
+        inner = fg & ~ndi.binary_erosion(fg, struct, iterations=max(2 * band, 8))
+        edge = unknown | inner
+        cap = np.where(hue, 1.0 - frac, 1.0)
+        alpha = np.where(edge, np.minimum(alpha, cap), alpha)
+        k = np.clip(frac, 0.0, 0.95)
+        denom = np.maximum(1.0 - k, 0.05)
+        unmix = edge & hue & (frac >= 0.10)
+        for c in range(3):
+            un = np.clip((color[..., c] - k * ground_rgb[c]) / denom, 0.0, 1.0)
+            color[..., c] = np.where(unmix, un, color[..., c])
     if despill:
         spill = m * (1.0 - alpha)  # magenta-ness, only where transparent-leaning
-        color[..., 0] = np.clip(R - spill, 0.0, 1.0)
-        color[..., 2] = np.clip(B - spill, 0.0, 1.0)
+        # Operate on `color`, not the raw R/B, so the ground-unmixed band
+        # pixels above are not overwritten back to their blended colour.
+        color[..., 0] = np.clip(color[..., 0] - spill, 0.0, 1.0)
+        color[..., 2] = np.clip(color[..., 2] - spill, 0.0, 1.0)
 
     rgba = np.dstack([color, alpha[..., None]])
     return Image.fromarray(np.round(np.clip(rgba, 0, 1) * 255).astype(np.uint8), "RGBA")

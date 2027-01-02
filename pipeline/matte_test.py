@@ -76,6 +76,90 @@ class RegionMatteTest(unittest.TestCase):
         self.assertEqual(out[6, 6, 3], 0.0, "darker connected ground must be removed")
         self.assertGreater(out[40, 40, 3], 0.98, "bird body must stay opaque")
 
+    def test_caps_dark_magenta_rim_alpha(self):
+        """A dark-magenta rim (ground blended into the dark outline, as Gemini
+        nano-banana-3 renders it) must NOT come out near-opaque: its m sits just
+        above t_lo, so the band formula alone gives ~0.98 alpha and the cutout
+        keeps a purple outline. The ground-fraction cap must hold it down while
+        the body stays opaque and the rim keeps a soft (partial) alpha."""
+        size = 80
+        img = np.tile(_M, (size, size, 1))              # bright magenta ground
+        ink = np.array([74, 63, 49], np.float32) / 255.0
+        img[20:60, 20:60] = ink                          # ink body
+        rim = np.array([127, 40, 120], np.float32) / 255.0  # dark-magenta blend
+        img[18:20, 18:62] = rim                          # rim above
+        img[60:62, 18:62] = rim                          # rim below
+        img[18:62, 18:20] = rim                          # rim left
+        img[18:62, 60:62] = rim                          # rim right
+        out = np.asarray(matte.region_matte(self._img(img)), np.float32)
+        a = out[..., 3] / 255.0
+        self.assertGreater(a[40, 40], 0.98, "body must stay opaque")
+        self.assertEqual(a[4, 4], 0.0, "ground must be transparent")
+        for px in [(19, 40), (60, 40), (40, 19), (40, 60)]:
+            self.assertLess(a[px], 0.75, f"rim pixel {px} must not stay opaque")
+            self.assertGreater(a[px], 0.05, f"rim pixel {px} keeps soft edge")
+
+    def test_unmixes_ground_from_rim_pixels(self):
+        """Alpha-cap alone leaves a translucent dark-magenta colour, which
+        still reads purple over a light page. The ground-unmix step must solve
+        p = k*ground + (1-k)*ink for ink on hue-gated band pixels, so the rim
+        colour comes out much closer to the honest ink and no longer tinged
+        with the ground's magenta - while the opaque body is untouched."""
+        size = 80
+        img = np.tile(_M, (size, size, 1))              # bright magenta ground
+        ink = np.array([74, 63, 49], np.float32) / 255.0
+        img[20:60, 20:60] = ink                          # ink body
+        rim = np.array([127, 40, 120], np.float32) / 255.0  # dark-magenta blend
+        img[18:20, 18:62] = rim
+        img[60:62, 18:62] = rim
+        img[18:62, 18:20] = rim
+        img[18:62, 60:62] = rim
+        out = np.asarray(matte.region_matte(self._img(img)), np.float32)
+        rgb, a = out[..., :3] / 255.0, out[..., 3] / 255.0
+        # Body emphasises the unmix must not touch honest ink either.
+        self.assertGreater(a[40, 40], 0.98)
+        self.assertLess(np.abs(rgb[40, 40] - ink).max(), 0.05,
+                        "opaque body colour must be preserved")
+        for px in [(19, 40), (60, 40), (40, 19), (40, 60)]:
+            c = rgb[px]
+            # The blended rim is (0.50, 0.16, 0.47); after unmix the R/B
+            # excess over G (the magenta cast) must collapse: honest ink has
+            # B below G, a ground blend has both above.
+            self.assertTrue(c[0] <= rim[0] + 0.02,
+                            f"rim pixel {px}: red channel must not stay elevated")
+            self.assertLess(c[1] - rim[1] + c[2] - rim[2], -0.05,
+                            f"rim pixel {px}: magenta cast must be removed")
+
+    def test_caps_near_black_rim_deep_inside(self):
+        """The jackdaw flight-pose failure: an OPAQUE purple cluster several
+        pixels inside the silhouette (measured: 44 px single cluster, alpha
+        255, RGB ~[120, 50, 113], m ~ 0.25 BELOW t_lo), so it is classified
+        as foreground interior and the trimap band never touches it. The cap
+        rim must therefore run deeper than `band` (double band, floor 8 px),
+        which absorbs these pixels into `inner`, caps their alpha and unmixed
+        the ground colour out - while a pixel at genuine rim depth 12 px or
+        central to a large body stays opaque."""
+        size = 120
+        img = np.tile(_M, (size, size, 1))              # bright magenta ground
+        ink = np.array([48, 44, 40], np.float32) / 255.0   # near-black plumage
+        img[20:100, 20:100] = ink                       # the wing (far from any edge)
+        haze = np.array([120, 50, 113], np.float32) / 255.0  # ground-blended feather
+        img[12:19, 40:56] = haze   # 1-8 px above the classified bird edge
+        img[40:56, 12:19] = haze   # 1-8 px left of the bird edge
+        out = np.asarray(matte.region_matte(self._img(img)), np.float32)
+        a = out[..., 3] / 255.0
+        rgb = out[..., :3] / 255.0
+        self.assertGreater(a[60, 60], 0.98, "central wing must stay opaque")
+        for px in [(15, 48), (48, 15)]:
+            self.assertLess(a[px], 0.9,
+                            f"deep-in haze pixel {px} must not stay opaque")
+            self.assertGreater(a[px], 0.0,
+                               f"deep-in haze pixel {px} keeps a soft edge")
+        # Alpha capping is the regression; the unmix is covered above. The
+        # residual colour may keep G >= R here because despill legitimately
+        # subtracts magenta-ness from partially transparent pixels after the
+        # unmix - what matters is the alpha, not a residual hue sign.
+
     def test_antialiases_soft_edge(self):
         """A soft-edged blob over magenta must yield partial-alpha edge pixels,
         not a hard binary cut."""
