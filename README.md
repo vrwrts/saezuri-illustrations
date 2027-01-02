@@ -29,6 +29,8 @@ scripts/validate.sh      lint illustration PNGs (also run in CI)
 - **Art:** per detected species, the app fetches
   `https://cdn.jsdelivr.net/gh/vrwrts/saezuri-illustrations@main/illustrations/<slug>.png` (jsDelivr
   CDN over this public repo). No publish step here — adding art is *just committing PNGs*.
+  After replacing an existing PNG in a Saezuri installation, rebuild its manifest by restarting
+  the app or running `python3 /opt/saezuri/pipeline/worker.py --rebuild` inside its container.
 - **Pipeline:** the app pins `PIPELINE_VERSION=vX.Y.Z` and downloads that release's `pipeline.tar.gz`
   at build time, so the generator and the art it produced never drift.
 
